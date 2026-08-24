@@ -7,7 +7,7 @@
 A standalone Rust service handles exit geolocation, WLOC response rewriting, certificate lifecycle, precise traffic isolation, and LuCI management — all integrated into a single installable package.
 
 [![CI](https://github.com/smthdagg/wificalling-location-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/smthdagg/wificalling-location-gateway/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.2.2--r5-blue.svg)](https://github.com/smthdagg/wificalling-location-gateway/releases/tag/v1.2.2-r5)
+[![Release](https://img.shields.io/badge/release-v1.3.0--r1-blue.svg)](https://github.com/smthdagg/wificalling-location-gateway/releases/tag/v1.3.0-r1)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Rust 1.90](https://img.shields.io/badge/Rust-1.90-orange.svg?logo=rust)](Cargo.toml)
 [![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.12-00B5E2.svg?logo=openwrt)](#support-and-validation-status)
@@ -71,7 +71,8 @@ The core boundary of the project is "**independent, precise, and revertible**": 
 ## How it works
 
 ```mermaid
-flowchart LR
+%%{init: {"flowchart": {"toolbar": false}}}%%
+flowchart TD
     I["Authorized test iPhone"] -->|"Wi‑Fi Calling · UDP 500/4500"| G["Wi‑Fi Calling Gateway"]
     G --> N["Bound sing-box node"]
     I -->|"Apple WLOC · TCP 443"| D["Precise DNS / nftables isolation"]
@@ -132,10 +133,10 @@ The runtime packages contain architecture-specific ELF files and **must match th
 
 ### 1. Choose the right package
 
-Release `v1.2.2-r5` provides two installation variants for each of three targets. Both belong to this project and contain the same WCG, WLOC, control tools, LuCI and saved UCI schema:
+Release `v1.3.0-r1` provides two installation variants for each of three targets. Both belong to this project and contain the same WCG, WLOC, control tools, LuCI and saved UCI schema:
 
-- Standard: `wificalling-location-gateway_1.2.2-r5_aarch64_cortex-a53.ipk`, `wificalling-location-gateway_1.2.2-r5_x86_64.ipk`, `wificalling-location-gateway-1.2.2-r5.apk`
-- Lite: `wificalling-location-gateway-lite_1.2.2-r5_aarch64_cortex-a53.ipk`, `wificalling-location-gateway-lite_1.2.2-r5_x86_64.ipk`, `wificalling-location-gateway-lite-1.2.2-r5.apk`
+- Standard: `wificalling-location-gateway_1.3.0-r1_aarch64_cortex-a53.ipk`, `wificalling-location-gateway_1.3.0-r1_x86_64.ipk`, `wificalling-location-gateway-1.3.0-r1.apk`
+- Lite: `wificalling-location-gateway-lite_1.3.0-r1_aarch64_cortex-a53.ipk`, `wificalling-location-gateway-lite_1.3.0-r1_x86_64.ipk`, `wificalling-location-gateway-lite-1.3.0-r1.apk`
 
 Choose **Standard** when the firmware already supplies a suitable `/usr/bin/sing-box`. Choose **Lite** for constrained gateways such as AX6S: it stores a hash-pinned compressed sing-box in flash, transparently expands one shared copy into `/tmp`, and applies the validated 24 MiB WCG heap profile. Standard and Lite conflict intentionally and must not be installed together. Both preserve `/etc/config/wificalling-gateway` and `/etc/config/wloc-service`.
 
@@ -166,7 +167,7 @@ Full instructions for both methods live in the
 ### 2. Redmi AX6S (Lite recommended)
 
 ```sh
-opkg install /tmp/wificalling-location-gateway-lite_1.2.2-r5_aarch64_cortex-a53.ipk
+opkg install /tmp/wificalling-location-gateway-lite_1.3.0-r1_aarch64_cortex-a53.ipk
 ```
 
 Back up both UCI files first. On storage-constrained AX6S units, stop the services and remove the old integrated and sing-box packages before installing Lite; do not delete the saved UCI files. The r5 Lite package replaces the separate sing-box package and owns its transparent wrapper.
@@ -174,14 +175,14 @@ Back up both UCI files first. On storage-constrained AX6S units, stop the servic
 ### 3. OpenWrt 24.10 / iStoreOS 24.10 (IPK)
 
 ```sh
-opkg install /tmp/wificalling-location-gateway_1.2.2-r5_x86_64.ipk
+opkg install /tmp/wificalling-location-gateway_1.3.0-r1_x86_64.ipk
 # Or use the corresponding Lite asset when a bundled, bounded runtime is preferred.
 ```
 
 ### 4. OpenWrt 25.12 (native APK v3)
 
 ```sh
-apk add --allow-untrusted /tmp/wificalling-location-gateway-1.2.2-r5.apk
+apk add --allow-untrusted /tmp/wificalling-location-gateway-1.3.0-r1.apk
 ```
 
 `--allow-untrusted` applies only to locally built packages that are not yet signed in a repository. Formal releases use repository signing; never rename an IPK into an APK.
@@ -243,7 +244,7 @@ This pins the OpenWrt 24.10.8 `mediatek/mt7622` toolchain, Rust version, and SHA
   --out-dir "$PWD/dist/runtime/x86_64"
 
 ./scripts/openwrt/build-release-packages.sh \
-  --version 1.2.2 \
+  --version 1.3.0 \
   --release 4 \
   --arch x86_64 \
   --service-bin "$PWD/dist/runtime/x86_64/wloc-service" \
@@ -301,6 +302,14 @@ docs/                        API, security, deployment, testing, bilingual guide
 
 Report vulnerabilities privately via [SECURITY.md](SECURITY.md); never paste certificates, IPs, node configs, or device information into public issues.
 
+## Notes & gotchas
+
+These come from the working model above (device → TPROXY intercept → wloc MITM → Apple WLOC), not theory. Each was hit in real testing.
+
+- **PassWall coexistence.** This plugin uses its own `inet wificalling_gateway` table and its own `fwmark 0x66 → table 166` TPROXY return path, kept separate from PassWall. PassWall runs a global TPROXY on `inet passwall` (`PSW_MANGLE` / `PSW_NAT`) that would otherwise capture the test device's traffic before this plugin sees it. `passwall-bypass.sh` therefore inserts a `return` rule (`WFC_GATEWAY_BYPASS`) for each bound test-device IP into PassWall's chains. If that bypass is missing or stale, the device's Apple 443 traffic is silently taken by PassWall and the WLOC intercept never fires — the plugin looks installed but does nothing. Re-run the bypass whenever the device set changes.
+- **wloc → Apple TPROXY loopback.** The WLOC service itself reaches `gs-loc.apple.com` as a client. Its outbound handshake rides the same TPROXY plumbing (`ip rule fwmark 0x66 lookup 166`, `ip route local 0.0.0.0/0 dev lo table 166`). If that mark, route table, or the `apple_hosts` set is wrong, the service's own outbound handshake is caught by its own redirect and loops — the device reaches wloc fine, but wloc cannot complete the handshake with Apple. This is the classic "device reaches the server, server can't reach Apple" symptom; check the nftables return path and `apple_hosts` before blaming DNS or the proxy node.
+- **wloc → Apple response rewrite.** Even with a clean handshake, Apple rejects a proxied WLOC response unless the rewrite is exact (see `issue-17`): a duplicated `Content-Length` makes Apple return `400 Bad Request`; a response not forced to `Accept-Encoding: identity` comes back gzip-compressed and cannot be rewritten; and the 10-byte opaque header framing (`[0:2]=0x0001`, `[6:10]=u32 BE block length`) must be re-summed after the patch or `locationd` reads a truncated body.
+
 ## Contributing
 
 This repository uses GitHub Issues as the only assignable work units, integrated through dedicated branches, path leases, reproducible handoffs, and cross-role reviews. Before committing:
@@ -315,9 +324,9 @@ Detailed collaboration: [Multi-agent workflow](docs/MULTI_AGENT_WORKFLOW.md).
 
 ## Star growth
 
-[![Star History](https://cdn.jsdelivr.net/gh/smthdagg/wificalling-location-gateway@star-chart/docs/images/star-history.svg?v=2)](https://github.com/smthdagg/wificalling-location-gateway/stargazers)
+![Star History](https://cdn.jsdelivr.net/gh/smthdagg/wificalling-location-gateway@star-chart/docs/images/star-history.svg)
 
-> The chart is regenerated daily by the `star-history-chart` workflow (or manually from the Actions tab): it reads the official star timeline with GitHub's auto-injected token and renders the SVG locally — the token is never written to any repository file and no third-party service is involved. `main` is branch-protected and the chart lives on the `star-chart` branch, embedded via the jsDelivr CDN; stars earned before GitHub exposed the timeline (the initial period) do not appear.
+> The chart is regenerated daily by the `star-history-chart` workflow (or manually from the Actions tab). It uses GitHub's auto-injected `GITHUB_TOKEN` to read the star timeline and renders the SVG locally — the token never leaves GitHub's workflow environment and is never written to any repository file or third-party service. The chart lives on the `star-chart` branch and is embedded via the jsDelivr CDN.
 
 If this project helps your OpenWrt / Wi‑Fi Calling experiments, a Star, a reproducible bug report, or a note in the [LINUX.DO](https://linux.do/) community is welcome. Please never publish personal locations, certificates, or proxy credentials in public content.
 
@@ -361,7 +370,8 @@ Wi‑Fi Calling Location Gateway 将两个原本分离的流程组织在同一�
 ## 工作原理
 
 ```mermaid
-flowchart LR
+%%{init: {"flowchart": {"toolbar": false}}}%%
+flowchart TD
     I["授权测试 iPhone"] -->|"Wi‑Fi Calling · UDP 500/4500"| G["Wi‑Fi Calling Gateway"]
     G --> N["绑定的 sing-box 节点"]
     I -->|"Apple WLOC · TCP 443"| D["精确 DNS / nftables 隔离"]
@@ -422,10 +432,10 @@ flowchart LR
 
 ### 1. 选择正确的安装包
 
-`v1.2.2-r5` 为三个目标各提供 Standard 与 Lite 两种安装规格。它们属于同一个项目，WCG、WLOC、控制工具、LuCI 与 UCI 数据结构完全一致：
+`v1.3.0-r1` 为三个目标各提供 Standard 与 Lite 两种安装规格。它们属于同一个项目，WCG、WLOC、控制工具、LuCI 与 UCI 数据结构完全一致：
 
-- Standard：`wificalling-location-gateway_1.2.2-r5_aarch64_cortex-a53.ipk`、`wificalling-location-gateway_1.2.2-r5_x86_64.ipk`、`wificalling-location-gateway-1.2.2-r5.apk`
-- Lite：`wificalling-location-gateway-lite_1.2.2-r5_aarch64_cortex-a53.ipk`、`wificalling-location-gateway-lite_1.2.2-r5_x86_64.ipk`、`wificalling-location-gateway-lite-1.2.2-r5.apk`
+- Standard：`wificalling-location-gateway_1.3.0-r1_aarch64_cortex-a53.ipk`、`wificalling-location-gateway_1.3.0-r1_x86_64.ipk`、`wificalling-location-gateway-1.3.0-r1.apk`
+- Lite：`wificalling-location-gateway-lite_1.3.0-r1_aarch64_cortex-a53.ipk`、`wificalling-location-gateway-lite_1.3.0-r1_x86_64.ipk`、`wificalling-location-gateway-lite_1.3.0-r1.apk`
 
 固件已有合适 `/usr/bin/sing-box` 时选择 **Standard**；AX6S 等受限设备推荐 **Lite**：flash 只保存带 SHA256 固定的压缩运行时，首次调用透明解压一份到 `/tmp`，并为 WCG 应用已验证的 24 MiB 堆上限。两种规格故意互斥，不能同时安装；两者都保留 `/etc/config/wificalling-gateway` 与 `/etc/config/wloc-service`。
 
@@ -456,7 +466,7 @@ OpenWrt 25.x 的 `.apk` 手动安装命令）。
 ### 2. Redmi AX6S（推荐 Lite）
 
 ```sh
-opkg install /tmp/wificalling-location-gateway-lite_1.2.2-r5_aarch64_cortex-a53.ipk
+opkg install /tmp/wificalling-location-gateway-lite_1.3.0-r1_aarch64_cortex-a53.ipk
 ```
 
 安装前先备份两份 UCI 配置。AX6S 空间不足时，先停止服务并卸载旧整合包和旧 sing-box 包，再安装 Lite；不要删除 UCI 配置。r5 Lite 会替代独立 sing-box 包并拥有透明启动包装器。
@@ -464,14 +474,14 @@ opkg install /tmp/wificalling-location-gateway-lite_1.2.2-r5_aarch64_cortex-a53.
 ### 3. OpenWrt 24.10 / iStoreOS 24.10（IPK）
 
 ```sh
-opkg install /tmp/wificalling-location-gateway_1.2.2-r5_x86_64.ipk
+opkg install /tmp/wificalling-location-gateway_1.3.0-r1_x86_64.ipk
 # 需要内置、受限运行时时也可选择对应 Lite 文件。
 ```
 
 ### 4. OpenWrt 25.12（原生 APK v3）
 
 ```sh
-apk add --allow-untrusted /tmp/wificalling-location-gateway-1.2.2-r5.apk
+apk add --allow-untrusted /tmp/wificalling-location-gateway-1.3.0-r1.apk
 ```
 
 `--allow-untrusted` 仅适用于当前未接入软件源签名的本地构建包。正式软件源发布应使用仓库签名，且不能把 IPK 重命名为 APK。
@@ -533,7 +543,7 @@ OPENWRT_CROSS_CACHE_DIR=/tmp/wloc-rust-openwrt \
   --out-dir "$PWD/dist/runtime/x86_64"
 
 ./scripts/openwrt/build-release-packages.sh \
-  --version 1.2.2 \
+  --version 1.3.0 \
   --release 4 \
   --arch x86_64 \
   --service-bin "$PWD/dist/runtime/x86_64/wloc-service" \
@@ -589,7 +599,15 @@ docs/                        API、安全、部署、测试和双语用户教程
 - 停用时先撤销 WLOC 重定向，再排空并停止服务；恢复前应确认独立 nftables 规则已消失。
 - 删除 iPhone 上的 `wloc-service root CA` 描述文件即可撤销设备信任；重新生成 CA 后必须重新核对并安装新指纹。
 
-漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要在公开 Issue 中粘贴证书、IP、节点配置或设备信息。
+漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，并向公开 Issue 中贴证书、IP、节点配置或设备信息。
+
+## 注意事项
+
+以下条目来自上面的工作原理（设备 → TPROXY 拦截 → wloc 中间人 → Apple WLOC），均为实测踩坑，而非理论。
+
+- **与 PassWall 共存。** 本插件使用独立的 `inet wificalling_gateway` 表，以及独立的 `fwmark 0x66 → table 166` TPROXY 回环路径，与 PassWall 隔离。PassWall 在 `inet passwall`（`PSW_MANGLE` / `PSW_NAT`）上做全局 TPROXY，否则会在本插件之前抢走测试设备的流量。`passwall-bypass.sh` 因此会为每个已绑定测试设备 IP 在 PassWall 链中插入一条 `return` 规则（`WFC_GATEWAY_BYPASS`）。若该旁路缺失或过旧，设备的 Apple 443 流量会被 PassWall 静默截走，WLOC 拦截根本不触发——插件看似已装，实则不工作。设备集合变化时务必重新执行旁路。
+- **wloc → Apple 的 TPROXY 回环。** WLOC 服务自身以客户端身份访问 `gs-loc.apple.com`。它的出站握手复用同一套 TPROXY 机制（`ip rule fwmark 0x66 lookup 166`、`ip route local 0.0.0.0/0 dev lo table 166`）。若该 mark、路由表或 `apple_hosts` 集合写错，服务自身的出站握手会被自己的重定向规则捕获并回环——表现为“设备能连到 wloc 服务器，但 wloc 与 Apple 握手失败”。遇到“设备到服务端正常、服务端到 Apple 不通”这类症状，先查 nftables 回环路径与 `apple_hosts`，别急着怀疑 DNS 或节点。
+- **wloc → Apple 响应重写。** 即便握手正常，Apple 仍会拒绝代理后的 WLOC 响应，除非重写精确（见 `issue-17`）：重复的 `Content-Length` 会让 Apple 返回 `400 Bad Request`；未强制 `Accept-Encoding: identity` 的响应会以 gzip 压缩返回、无法重写；且 10 字节不透明头帧（`[0:2]=0x0001`、`[6:10]=u32 BE block length`）在补丁后必须重算长度，否则 `locationd` 读到截断的 body。
 
 ## 参与开发
 
@@ -605,9 +623,9 @@ docs/                        API、安全、部署、测试和双语用户教程
 
 ## Star 增长
 
-[![Star History](https://cdn.jsdelivr.net/gh/smthdagg/wificalling-location-gateway@star-chart/docs/images/star-history.svg?v=2)](https://github.com/smthdagg/wificalling-location-gateway/stargazers)
+![Star History](https://cdn.jsdelivr.net/gh/smthdagg/wificalling-location-gateway@star-chart/docs/images/star-history.svg)
 
-> 图表由 `star-history-chart` 工作流每日自动更新（也可在 Actions 页面手动运行）：用 GitHub 自动注入的 token 读取官方 star 时间线并本地生成 SVG，token 不写入仓库任何文件，也不经过第三方服务。main 受分支保护，图表发布在 `star-chart` 分支并经 jsDelivr CDN 嵌入；首次生成前的 star 历史（GitHub 未开放时间线访问的时期）不会出现在图中。
+> 图表由 `star-history-chart` 工作流每日自动更新（也可在 Actions 页面手动运行）。它使用 GitHub 自动注入的 `GITHUB_TOKEN` 读取 star 时间线并在本地生成 SVG——token 只在 GitHub 的工作流环境内使用，不写入仓库任何文件，也不经过第三方服务。图表发布在 `star-chart` 分支，经 jsDelivr CDN 嵌入。
 
 如果这个项目对你的 OpenWrt / Wi‑Fi Calling 实验有帮助，欢迎 Star、提交可复现的问题报告，或在 [LINUX.DO](https://linux.do/) 社区交流使用经验。请勿在公开内容中发布个人位置、证书或代理凭据。
 
