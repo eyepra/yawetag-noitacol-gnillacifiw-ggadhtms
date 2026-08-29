@@ -104,7 +104,7 @@ run_case() {
 			--name "$container" -v "$dist_dir:/packages:ro" \
 			-e "WLG_PACKAGE_BASENAME=${package_path##*/}" \
 			--entrypoint /bin/sh "$image" -c \
-			'apk add --allow-untrusted "/packages/$WLG_PACKAGE_BASENAME" >/tmp/wlg-apk-install.log && exec /sbin/init' >/dev/null
+			'mkdir -p /usr/sbin; [ -e /usr/sbin/ip ] || ln -s /sbin/ip /usr/sbin/ip; apk add --allow-untrusted "/packages/$WLG_PACKAGE_BASENAME" >/tmp/wlg-apk-install.log && exec /sbin/init' >/dev/null
 	else
 		docker run -d --rm --privileged --pull never --platform "$platform" \
 			--name "$container" -v "$dist_dir:/packages:ro" \
@@ -112,7 +112,10 @@ run_case() {
 	fi
 
 	ready=0
-	for _attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45; do
+	# 90 s: the apk case pre-installs the package before init, and a slow
+	# network can stall that dependency resolution past 45 s without the
+	# package being at fault.
+	for _attempt in $(seq 1 90); do
 		if docker exec "$container" /bin/sh -c 'ubus list system >/dev/null 2>&1'; then
 			ready=1
 			break
