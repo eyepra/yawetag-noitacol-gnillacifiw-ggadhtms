@@ -41,11 +41,6 @@ var regenCa = rpc.declare({
 	method: 'regen_ca'
 });
 
-var restartService = rpc.declare({
-	object: 'luci.wloc',
-	method: 'restart_service'
-});
-
 var verifyFingerprint = rpc.declare({
 	object: 'luci.wloc',
 	method: 'verify_fingerprint',
@@ -65,8 +60,41 @@ function fmtTime(unix) {
 	return new Date(unix * 1000).toLocaleString();
 }
 
-function notify(title, message) {
-	ui.addNotification(null, E('p', [ E('strong', title + ': '), message ]));
+function notify(title, message, kind) {
+	// LuCI's global notification close control is theme-dependent and is not
+	// reliably clickable on older firmware. Success messages add no value here;
+	// the form already reflects the saved state, so only actionable errors get
+	// a local, explicit dismiss control.
+	if (kind === 'success') return;
+	var host = typeof document !== 'undefined'
+		? (document.querySelector('#maincontent') || document.body) : null;
+	if (!host) {
+		ui.addNotification(null, E('p', [ E('strong', title + ': '), message ]), kind || 'error');
+		return;
+	}
+	var box;
+	function remove() {
+		if (box && box.parentNode) box.parentNode.removeChild(box);
+	}
+	box = E('div', {
+		'class': 'alert-message ' + (kind || 'error'),
+		'role': 'alert',
+		'style': 'display:flex;align-items:center;gap:12px'
+	}, [
+		E('p', { 'style': 'margin:0;flex:1' }, [ E('strong', title + ': '), message ]),
+		E('button', {
+			'type': 'button',
+			'class': 'btn',
+			'aria-label': wlocI18n.t('Close'),
+			'click': function(ev) {
+				if (ev && ev.preventDefault) ev.preventDefault();
+				if (ev && ev.stopPropagation) ev.stopPropagation();
+				remove();
+			}
+		}, wlocI18n.t('Close'))
+	]);
+	host.insertBefore(box, host.firstElementChild || null);
+	return box;
 }
 
 function gpsOf(geo) {
@@ -91,7 +119,6 @@ return view.extend({
 			L.resolveDefault(fs.read(STATUS_FILE), '{}'),
 			L.resolveDefault(fs.read(EVENTS_FILE), ''),
 			uci.load('wloc-service'),
-			uci.load('wificalling-gateway'),
 			L.resolveDefault(certInfo(), {}),
 			L.resolveDefault(fs.read('/var/run/wloc-service/proxy-health.json'), '{}'),
 			autoRegen
@@ -103,23 +130,13 @@ return view.extend({
 		var status;
 		try { status = JSON.parse(data[0]); } catch (e) { status = {}; }
 		var eventsText = data[1] || '';
-		var ca = data[4] || {};
+		var ca = data[3] || {};
 		var proxyHealth;
-		try { proxyHealth = JSON.parse(data[5] || '{}'); } catch (e) { proxyHealth = {}; }
-		var regen = data[6] || {};
-		var deviceList = uci.sections('wificalling-gateway', 'device').map(function(d) {
-			// source_ip is a DynamicList value (array) on the device policy.
-			var raw = d.source_ip;
-			var ip = Array.isArray(raw) ? (raw[0] || '') : (raw || '');
-			// Only enabled devices can be followed: their bound node is the
-			// one compiled into sing-box.json and probed for the exit IP. A
-			// disabled device's node is filtered out, so following it would
-			// silently probe a fallback node - never offer it here.
-			return { ip: ip, label: d.label || ip, enabled: d.enabled !== '0' };
-		}).filter(function(d) { return d.ip && d.enabled; });
+		try { proxyHealth = JSON.parse(data[4] || '{}'); } catch (e) { proxyHealth = {}; }
+		var regen = data[5] || {};
 
 		var m = new form.Map('wloc-service', wlocI18n.t('WLOC Settings'),
-			wlocI18n.t('WLOC location interception: spoofs the Apple WLOC response so the test device reports the gateway-chosen location. GPS values stay on this router.'));
+			wlocI18n.t('WLOC location interception: rewrites the Apple WLOC response for the selected device. GPS values stay on this router.'));
 
 		/* ---------- 3. Module on/off switch ---------- */
 		var so = m.section(form.NamedSection, 'main', 'wloc-service');
@@ -199,25 +216,13 @@ return view.extend({
 		so.option(form.Value, 'manual_lat', wlocI18n.t('Manual latitude'));
 		so.option(form.Value, 'manual_lon', wlocI18n.t('Manual longitude'));
 
-		var follow = so.option(form.ListValue, 'assigned_device', wlocI18n.t('Follow device'),
-			wlocI18n.t('The device whose bound node the WLOC location follows (its exit IP drives auto mode).'));
-		deviceList.forEach(function(d) {
-			follow.value(d.ip, d.label + ' (' + d.ip + ')');
-		});
-		follow.onchange = function(ev, section_id, value) {
-			uci.set('wloc-service', 'main', 'assigned_device', value);
-			uci.save('wloc-service').then(function() {
-				return ui.changes.apply(true);
-			}).then(function() {
-				return restartService();
-			}).then(function(r) {
-				if (r && r.error)
-					notify(wlocI18n.t('Apply failed'), r.error);
-				else
-					notify(wlocI18n.t('Applied'), wlocI18n.t('Device saved. WLOC now follows its node.'));
-			}).catch(function(e) {
-				notify(wlocI18n.t('Apply failed'), String(e));
-			});
+		var follow = so.option(form.Value, 'assigned_device', wlocI18n.t('WLOC target device IPv4'),
+			wlocI18n.t('WLOC owns this device scope. Auto mode only reads the WFC node exit IP; manual mode does not use WFC. Leave empty to keep WLOC disabled/pass-through.'));
+		follow.datatype = 'ip4addr';
+		follow.rmempty = true;
+		follow.placeholder = '192.168.31.100';
+		follow.cfgvalue = function(section_id) {
+			return uci.get('wloc-service', 'main', 'assigned_device') || '';
 		};
 
 		/* ---------- 6. Manual search + coordinate apply ---------- */
@@ -305,7 +310,7 @@ return view.extend({
 					uci.save('wloc-service');
 					ui.changes.apply(true);
 					renderPresets();
-					notify(wlocI18n.t('Applied'), wlocI18n.t('Coordinates are now the active location and were saved to the list below.'));
+					notify(wlocI18n.t('Applied'), wlocI18n.t('Coordinates are now the active location and were saved to the list below.'), 'success');
 				}).catch(function(err) {
 					// Re-enable the button or it stays dead until a page reload.
 					coordBtn.disabled = false;
@@ -363,7 +368,7 @@ return view.extend({
 				uci.save('wloc-service').then(function() {
 					return ui.changes.apply(true);
 				}).then(function() {
-					notify(wlocI18n.t('Applied'), wlocI18n.t('Preset is now the active location.'));
+					notify(wlocI18n.t('Applied'), wlocI18n.t('Preset is now the active location.'), 'success');
 				}).catch(function(e) {
 					notify(wlocI18n.t('Apply failed'), String(e));
 				});
@@ -439,7 +444,7 @@ return view.extend({
 							}).then(function() {
 								ui.hideModal();
 								renderPresets();
-								notify(wlocI18n.t('Applied'), wlocI18n.t('Preset saved.'));
+								notify(wlocI18n.t('Applied'), wlocI18n.t('Preset saved.'), 'success');
 							}).catch(function(e) {
 								// Close the modal or the error toast renders
 								// underneath it and the dialog hangs.
@@ -515,7 +520,7 @@ return view.extend({
 					}
 					notify(wlocI18n.t('Profile ready'),
 						wlocI18n.t('On the iPhone open Safari and visit %s, then enable full trust in Settings > General > About > Certificate Trust Settings.')
-							.format(r.url || PROFILE_URL));
+							.format(r.url || PROFILE_URL), 'success');
 				}).catch(function(e) {
 					repackBtn.disabled = false;
 					notify(wlocI18n.t('Regenerate failed'), String(e));
@@ -545,7 +550,7 @@ return view.extend({
 								}
 								renderCertInfo(r);
 								notify(wlocI18n.t('Profile ready'),
-									wlocI18n.t('New CA generated. Reinstall and trust it on the iPhone.'));
+									wlocI18n.t('New CA generated. Reinstall and trust it on the iPhone.'), 'success');
 							}).catch(function(e) {
 								newCaBtn.disabled = false;
 								notify(wlocI18n.t('Regenerate failed'), String(e));

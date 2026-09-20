@@ -2,6 +2,135 @@
 
 All notable changes are documented here. Versions follow Semantic Versioning.
 
+## [1.4.0] - 2026-09-20
+
+AX6S live-testing release: WLOC/WFC decoupling, IPv6 hardening for both
+modules, per-channel tunnel visibility, and a control-plane starvation fix.
+Every package was re-validated through the Docker install matrix and a live
+Redmi AX6S upgrade.
+
+### Changed
+
+- **WLOC/WFC decoupling.** Manual WLOC no longer depends on the Wi-Fi Calling
+  gateway: it keeps its own target-device list, starts without any WFC
+  process or node, and passes through when no device is bound. Auto mode
+  only reads the WFC node's exit IP (read-only) while WLOC's own traffic
+  stays on the normal WAN. The removed `follow_gateway` mode is rejected
+  with a clear error instead of silently dropping devices, and auto/manual
+  switches take effect live without a daemon restart.
+- **Control-plane starvation fix.** A failing exit probe used to block the
+  single control worker for its whole timeout while the 10s housekeeping
+  tick kept queueing work, starving `wloc-ctl` requests for minutes. At
+  most one housekeeping job exists at a time now, failed probes back off
+  for 60s, and the probe timeout is bounded below the tick cadence.
+- **IPv6 carried safely end to end.**
+  - WFC: policy devices' IPv6 enters the tunnel through new IPv6 tproxy
+    inbounds (ports 11443/11444) routed to the shared node, matched by MAC
+    with NDP/link-local/ULA/multicast and the LAN prefix kept local. A node
+    without IPv6 egress discards the traffic inside the tunnel - it never
+    leaks onto the WAN. When device policies bind different nodes, IPv6 is
+    dropped (per-device v6 routing on a shared LAN prefix is impossible).
+  - WLOC: the `apple_hosts6` reject set is finally populated (AAAA answers
+    were never resolved before, leaving the IPv6 fallback guard empty), and
+    `ipv6_ready` now reports the real guard state instead of a constant.
+- **Per-channel tunnel status.** One phone (dual SIM, multi-ePDG selection)
+  can hold several WFC tunnels at once; the monitor emits a `channels`
+  array and the LuCI monitor renders each ePDG channel as its own aligned
+  row with state, ASSURED flag and packet counters.
+
+### Fixed
+
+- Starved `wloc-ctl` requests after enabling auto mode with a dead node
+  (daemon restart was the only recovery).
+- The packaged `wfc-monitor.js` was silently overwritten by a stale copy
+  that predated the multi-ePDG display; both LuCI copies are now
+  byte-identical and a regression test enforces it.
+- The IPv6 guard set stayed empty forever and `ipv6_ready` lied about it.
+- Live auto/manual mode switching left the engine health stale.
+
+- **Known issue (observed on-device):** editing WFC nodes/device policies in LuCI can drop the `main.enabled` option from `/etc/config/wificalling-gateway`; if the gateway shows `active with no instances` after LuCI edits, run `uci set wificalling-gateway.main.enabled=1; uci commit wificalling-gateway; /etc/init.d/wificalling-gateway restart`.
+
+### Line compatibility notes (from live AX6S testing / 线路兼容性提醒)
+
+- **Carrier anti-proxy policies.** Some carriers reject VoWiFi from
+  datacenter exit IPs. Live testing across three different datacenter exits
+  showed one carrier dropping IKE INITs outright and another aborting EAP
+  right after the identity phase, while Vodafone and Lebara registered
+  normally on the same exits. If a SIM refuses to register on every node,
+  the line needs a residential broadband exit - a self-hosted WireGuard
+  node on a home connection works (the product ships WireGuard support).
+- **Node quality is the #1 field failure.** ICMP reachability does not mean
+  a node passes traffic: one tested node answered pings but forwarded
+  nothing, so VoWiFi never registered. Probe the node path (the monitor's
+  per-channel rows help) before blaming the product.
+- **DNS pollution.** Some resolvers return poisoned answers (127.0.0.1/::1)
+  for parts of `3gppnetwork.org`. Vodafone/Lebara ePDG names resolved fine
+  in testing, but if a phone never even attempts registration, check the
+  ePDG lookup first.
+- **"Registered" is network-layer evidence.** The monitor's registered
+  state means an ASSURED bidirectional UDP 4500 flow was observed; the
+  authoritative indicator is the Wi-Fi Calling icon on the phone.
+- **Multi-SIM verified.** One phone can run several VoWiFi tunnels at once
+  (Lebara + Vodafone verified simultaneously); each device still needs its
+  own device policy.
+
+### 中文说明
+
+AX6S 实机测试版本：WLOC/WFC 解耦、双模块 IPv6 加固、按通道显示隧道状态，
+以及控制面饥饿修复。全部安装包重新通过 Docker 安装矩阵与 Redmi AX6S 实机
+升级验证。
+
+#### 变更
+
+- **WLOC/WFC 解耦。** 手动 WLOC 不再依赖 Wi-Fi Calling 网关：独立维护目标
+  设备列表，无 WFC 进程/节点也可启动，未绑定设备时保持直通。自动模式只读
+  WFC 节点出口 IP（只读），WLOC 自身流量仍走普通 WAN。已移除的
+  `follow_gateway` 模式会明确报错而非静默丢设备；自动/手动切换实时生效，
+  无需重启守护进程。
+- **控制面饥饿修复。** 出口探测失败曾以整个超时时长阻塞唯一的控制线程，
+  叠加 10 秒巡检节奏导致 `wloc-ctl` 请求被饿死数分钟。现在同一时刻最多
+  一个巡检任务，探测失败退避 60 秒，探测超时被限制在 tick 周期以内。
+- **IPv6 全链路安全承载。**
+  - WFC：策略设备的 IPv6 经新增 IPv6 tproxy 入站（端口 11443/11444）进入
+    隧道并路由到共享节点，按 MAC 匹配设备，放行 NDP/链路本地/ULA/组播及
+    LAN 前缀。节点无 IPv6 出口时流量在隧道内丢弃——绝不泄漏到公网。设备
+    策略绑定不同节点时改为丢弃 IPv6（同一 LAN 前缀下无法按设备分流）。
+  - WLOC：`apple_hosts6` 拒绝集合真正填充（此前从不解析 AAAA，兜底防护
+    形同虚设），`ipv6_ready` 如实上报真实防护状态。
+- **按通道显示隧道状态。** 一部手机（双卡、多 ePDG 选择）可同时保持多条
+  WFC 隧道；监控器输出 `channels` 数组，LuCI 监控页为每个 ePDG 通道渲染
+  独立对齐行，含状态、ASSURED 标志与收发包计数。
+
+#### 修复
+
+- 死节点 + 自动模式下 `wloc-ctl` 请求被饿死（此前只能重启守护进程）。
+- 打包时 `wfc-monitor.js` 被旧副本静默覆盖，路由器始终只显示单个 ePDG；
+  两份 LuCI 副本已字节一致并有回归测试强制。
+- IPv6 防护集合永远为空、`ipv6_ready` 状态造假的问题。
+- 在线切换自动/手动后引擎健康状态不同步的问题。
+
+#### 线路兼容性提醒（来自 AX6S 实机测试）
+
+- **运营商反代理策略。** 部分运营商拒绝来自数据中心出口 IP 的 VoWiFi。
+  实测三个不同机房出口：一个直接丢弃 IKE INIT，另一个在 EAP 身份阶段后
+  立即拒绝，而 Vodafone 与 Lebara 在相同出口上正常注册。若某张卡在任何
+  节点上都无法注册，需要住宅宽带出口——在家庭宽带上自建 WireGuard 节点
+  即可（产品原生支持 WireGuard）。
+- **节点质量是现场第一故障源。** ICMP 可达不等于可转发流量：实测有一个
+  节点 ping 通但隧道不通，导致 VoWiFi 始终无法注册。先通过监控页的通道
+  行探测节点路径，再怀疑产品本身。
+- **DNS 污染。** 部分解析器对 `3gppnetwork.org` 的部分域名返回投毒应答
+  （127.0.0.1/::1）。测试中 Vodafone/Lebara 的 ePDG 域名解析正常，但若
+  手机完全无注册尝试，请先检查 ePDG 域名解析。
+- **"已注册"是网络层证据。** 监控页的 registered 表示观察到 ASSURED 的
+  双向 UDP 4500 流；最终以手机上的 Wi-Fi Calling 图标为准。
+- **多卡实测通过。** 一部手机可同时保持多条 VoWiFi 隧道（Lebara +
+  Vodafone 同时注册验证）；每台设备仍需各自一条设备策略。
+
+
+
+- **已知问题（实机观察）：** 在 LuCI 中编辑 WFC 节点/设备策略时，`/etc/config/wificalling-gateway` 的 `main.enabled` 选项可能丢失；若 LuCI 操作后网关显示 `active with no instances`，执行 `uci set wificalling-gateway.main.enabled=1; uci commit wificalling-gateway; /etc/init.d/wificalling-gateway restart` 即可恢复。
+
 ## [1.3.0-r16] - 2026-09-14
 
 Static-route lifecycle hardening.

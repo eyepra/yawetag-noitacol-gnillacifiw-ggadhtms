@@ -4,15 +4,21 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
-async function loadModeHandler(sourcePath, manualLat, manualLon, ctlResults) {
+async function loadModeHandler(sourcePath, manualLat, manualLon, ctlResults, assignedDevice) {
 	const source = fs.readFileSync(sourcePath, 'utf8');
 	const calls = { save: 0, apply: 0, restart: 0, ctl: [], notifications: [] };
 	let modeOption;
+	let followOption;
 
 	const section = {
 		option: function(type, name) {
-			const option = { value: function() {} };
+			const option = {
+				isValue: type === form.Value,
+				values: [],
+				value: function(key, label) { this.values.push([key, label]); }
+			};
 			if (name === 'geo_source') modeOption = option;
+			if (name === 'assigned_device') followOption = option;
 			return option;
 		}
 	};
@@ -28,9 +34,10 @@ async function loadModeHandler(sourcePath, manualLat, manualLon, ctlResults) {
 		Value: function() {}
 	};
 	const uci = {
-		get: function(config, sectionName) {
+		get: function(config, sectionName, optionName) {
 			if (config === 'wloc-service' && sectionName === 'main') {
-				return { manual_lat: manualLat, manual_lon: manualLon };
+				var main = { manual_lat: manualLat, manual_lon: manualLon, assigned_device: assignedDevice };
+				return optionName ? main[optionName] : main;
 			}
 			return null;
 		},
@@ -104,7 +111,7 @@ async function loadModeHandler(sourcePath, manualLat, manualLon, ctlResults) {
 	);
 	await page.render(['{}', '', null, null, {}, '{}']);
 	assert(modeOption && typeof modeOption.onchange === 'function', 'location mode handler not found');
-	return { handler: modeOption.onchange, calls };
+	return { handler: modeOption.onchange, followOption, calls };
 }
 
 async function verifyManualSwitch(sourcePath) {
@@ -143,6 +150,23 @@ async function verifyManualSwitchWithoutCoordinates(sourcePath) {
 	assert.strictEqual(harness.calls.notifications.length, 1, 'the user must receive one actionable error');
 }
 
+async function verifyEmptyFollowDeviceDefaultsToBlank(sourcePath) {
+	const harness = await loadModeHandler(sourcePath, '', '', null, '');
+	assert(harness.followOption, 'follow-device option not found');
+	assert.strictEqual(harness.followOption.isValue, true,
+		'WLOC scope must be an independent IP input, not a WFC device list');
+	assert.strictEqual(harness.followOption.rmempty, true, 'an empty device list must be valid');
+	assert.strictEqual(harness.followOption.cfgvalue('main'), '', 'an empty device list must default to an empty value');
+}
+
+function verifyWlocDoesNotLoadGatewayConfig(sourcePath) {
+	const source = fs.readFileSync(sourcePath, 'utf8');
+	assert(!source.includes("uci.load('wificalling-gateway')"),
+		'WLOC settings must open without a WFC UCI configuration');
+	assert(source.includes("assigned_device'"), 'WLOC must retain its own target-device setting');
+	assert(source.includes("datatype = 'ip4addr'"), 'WLOC target-device input must be restricted to IPv4');
+}
+
 async function main() {
 	const root = path.resolve(__dirname, '..', '..');
 	const sources = [
@@ -154,6 +178,8 @@ async function main() {
 		await verifyManualSwitch(sourcePath);
 		await verifyAutoSwitch(sourcePath);
 		await verifyManualSwitchWithoutCoordinates(sourcePath);
+		await verifyEmptyFollowDeviceDefaultsToBlank(sourcePath);
+		verifyWlocDoesNotLoadGatewayConfig(sourcePath);
 	}
 	console.log('wloc mode switch tests passed');
 }

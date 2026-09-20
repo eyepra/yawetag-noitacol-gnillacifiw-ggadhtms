@@ -5,8 +5,8 @@ OPENWRT_24_SDK='ghcr.io/openwrt/sdk:x86_64-24.10.8@sha256:b28d5e4087dbd3f815a8bf
 OPENWRT_25_SDK='ghcr.io/openwrt/sdk:x86_64-25.12.3@sha256:a0ab488698b70d6585dc35bebb77b3f6d9523fd68873fab78a1bd19cc123cd0f'
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-version=1.3.0
-release=16
+version=1.4.0
+release=1
 arch=x86_64
 service_bin=
 ctl_bin=
@@ -28,7 +28,7 @@ usage() {
 Usage: build-release-packages.sh [--plan] [options]
 
 Options:
-  --version VERSION          Package version (default: 1.3.0)
+  --version VERSION          Package version (default: 1.4.0)
   --release RELEASE          Package release number (default: 16)
   --arch ARCH                OpenWrt runtime architecture (default: x86_64)
   --service-bin PATH         Static wloc-service binary (required)
@@ -254,7 +254,7 @@ wait_for_managed_processes() {
 /etc/init.d/wloc-service stop >/dev/null 2>&1 || true
 /etc/init.d/wificalling-gateway stop >/dev/null 2>&1 || true
 wait_for_managed_processes || exit 1
-rm -f /tmp/sing-box-lite /tmp/sing-box-lite.sha256 /tmp/sing-box-lite.new.* /tmp/node-health-*
+rm -f /tmp/wloc-sing-box-lite-* /tmp/.wloc-sing-box-lite-*.lock /tmp/node-health-*
 exit 0
 endef
 define Package/wificalling-location-gateway/prerm
@@ -284,7 +284,7 @@ wait_for_managed_processes() {
 /etc/init.d/wloc-service stop >/dev/null 2>&1 || true
 /etc/init.d/wificalling-gateway stop >/dev/null 2>&1 || true
 wait_for_managed_processes || exit 1
-rm -f /tmp/sing-box-lite /tmp/sing-box-lite.sha256 /tmp/sing-box-lite.new.* /tmp/node-health-*
+rm -f /tmp/wloc-sing-box-lite-* /tmp/.wloc-sing-box-lite-*.lock /tmp/node-health-*
 exit 0
 endef
 define Package/wificalling-location-gateway/postinst
@@ -295,10 +295,48 @@ for required in /usr/bin/sing-box /usr/sbin/nft /usr/sbin/ip /usr/libexec/rpcd; 
 done
 /etc/init.d/wificalling-gateway enable >/dev/null 2>&1 || true
 /etc/init.d/wloc-service enable >/dev/null 2>&1 || true
-mkdir -p /var/run/wificalling-gateway
+mkdir -p /var/lock /var/run/wificalling-gateway
 chmod 0700 /var/run/wificalling-gateway
-/etc/init.d/wificalling-gateway restart >/dev/null 2>&1 || true
-/etc/init.d/wloc-service restart >/dev/null 2>&1 || true
+recover_shared_lite_runtime() {
+  [ -e /tmp/sing-box-lite ] && return 0
+  stale=0
+  for cmdline in /proc/[0-9]*/cmdline; do
+    [ -r "\$\$cmdline" ] || continue
+    command_line=\$\$(tr '\000' ' ' < "\$\$cmdline" 2>/dev/null || true)
+    printf '%s' "\$\$command_line" | grep -F '/tmp/sing-box-lite' >/dev/null && stale=1
+  done
+  [ "\$\$stale" -eq 1 ] || return 0
+  for service in /etc/init.d/passwall /etc/init.d/passwall2; do
+    [ -x "\$\$service" ] || continue
+    "\$\$service" restart >/dev/null 2>&1 || logger -t wificalling-location-gateway 'PassWall runtime recovery failed during package install'
+    return 0
+  done
+  logger -t wificalling-location-gateway 'PassWall holds a deleted Lite runtime but no restart service is available'
+}
+recover_shared_lite_runtime
+/etc/init.d/wificalling-gateway restart >/dev/null 2>&1 || { logger -t wificalling-location-gateway 'Gateway failed to start after package install'; exit 1; }
+gateway_instance_ready() {
+  [ "\$(/etc/init.d/wificalling-gateway status 2>/dev/null)" = running ] || return 1
+  proxy=0
+  monitor=0
+  for cmdline in /proc/[0-9]*/cmdline; do
+    [ -r "\$\$cmdline" ] || continue
+    command_line=\$\$(tr '\000' ' ' < "\$\$cmdline" 2>/dev/null || true)
+    printf '%s' "\$\$command_line" | grep -F '/var/run/wificalling-gateway/sing-box.json' >/dev/null && proxy=1
+    printf '%s' "\$\$command_line" | grep -F '/usr/libexec/wificalling-gateway/monitor-loop.sh' >/dev/null && monitor=1
+  done
+  [ "\$\$proxy" -eq 1 ] && [ "\$\$monitor" -eq 1 ]
+}
+gateway_enabled=\$\$(uci -q get wificalling-gateway.main.enabled 2>/dev/null || echo 0)
+if [ "\$\$gateway_enabled" = 1 ]; then
+  i=0
+  while [ "\$\$i" -lt 10 ] && ! gateway_instance_ready; do
+    sleep 1
+    i=\$\$((i + 1))
+  done
+  gateway_instance_ready || { logger -t wificalling-location-gateway 'Gateway has no running proxy and monitor after package install'; exit 1; }
+fi
+/etc/init.d/wloc-service restart >/dev/null 2>&1 || { logger -t wificalling-location-gateway 'WLOC failed to start after package install'; exit 1; }
 rm -f /tmp/luci-indexcache.*
 /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 exit 0
@@ -368,7 +406,7 @@ wait_for_managed_processes() {
 /etc/init.d/wloc-service stop >/dev/null 2>&1 || true
 /etc/init.d/wificalling-gateway stop >/dev/null 2>&1 || true
 wait_for_managed_processes || exit 1
-rm -f /tmp/sing-box-lite /tmp/sing-box-lite.sha256 /tmp/sing-box-lite.new.* /tmp/node-health-*
+rm -f /tmp/wloc-sing-box-lite-* /tmp/.wloc-sing-box-lite-*.lock /tmp/node-health-*
 exit 0
 endef
 define Package/wificalling-location-gateway-lite/prerm
@@ -398,7 +436,7 @@ wait_for_managed_processes() {
 /etc/init.d/wloc-service stop >/dev/null 2>&1 || true
 /etc/init.d/wificalling-gateway stop >/dev/null 2>&1 || true
 wait_for_managed_processes || exit 1
-rm -f /tmp/sing-box-lite /tmp/sing-box-lite.sha256 /tmp/sing-box-lite.new.* /tmp/node-health-*
+rm -f /tmp/wloc-sing-box-lite-* /tmp/.wloc-sing-box-lite-*.lock /tmp/node-health-*
 exit 0
 endef
 define Package/wificalling-location-gateway-lite/postinst
@@ -409,10 +447,48 @@ for required in /usr/bin/sing-box /usr/sbin/nft /usr/sbin/ip /usr/libexec/rpcd; 
 done
 /etc/init.d/wificalling-gateway enable >/dev/null 2>&1 || true
 /etc/init.d/wloc-service enable >/dev/null 2>&1 || true
-mkdir -p /var/run/wificalling-gateway
+mkdir -p /var/lock /var/run/wificalling-gateway
 chmod 0700 /var/run/wificalling-gateway
-/etc/init.d/wificalling-gateway restart >/dev/null 2>&1 || true
-/etc/init.d/wloc-service restart >/dev/null 2>&1 || true
+recover_shared_lite_runtime() {
+  [ -e /tmp/sing-box-lite ] && return 0
+  stale=0
+  for cmdline in /proc/[0-9]*/cmdline; do
+    [ -r "\$\$cmdline" ] || continue
+    command_line=\$\$(tr '\000' ' ' < "\$\$cmdline" 2>/dev/null || true)
+    printf '%s' "\$\$command_line" | grep -F '/tmp/sing-box-lite' >/dev/null && stale=1
+  done
+  [ "\$\$stale" -eq 1 ] || return 0
+  for service in /etc/init.d/passwall /etc/init.d/passwall2; do
+    [ -x "\$\$service" ] || continue
+    "\$\$service" restart >/dev/null 2>&1 || logger -t wificalling-location-gateway 'PassWall runtime recovery failed during package install'
+    return 0
+  done
+  logger -t wificalling-location-gateway 'PassWall holds a deleted Lite runtime but no restart service is available'
+}
+recover_shared_lite_runtime
+/etc/init.d/wificalling-gateway restart >/dev/null 2>&1 || { logger -t wificalling-location-gateway 'Gateway failed to start after package install'; exit 1; }
+gateway_instance_ready() {
+  [ "\$(/etc/init.d/wificalling-gateway status 2>/dev/null)" = running ] || return 1
+  proxy=0
+  monitor=0
+  for cmdline in /proc/[0-9]*/cmdline; do
+    [ -r "\$\$cmdline" ] || continue
+    command_line=\$\$(tr '\000' ' ' < "\$\$cmdline" 2>/dev/null || true)
+    printf '%s' "\$\$command_line" | grep -F '/var/run/wificalling-gateway/sing-box.json' >/dev/null && proxy=1
+    printf '%s' "\$\$command_line" | grep -F '/usr/libexec/wificalling-gateway/monitor-loop.sh' >/dev/null && monitor=1
+  done
+  [ "\$\$proxy" -eq 1 ] && [ "\$\$monitor" -eq 1 ]
+}
+gateway_enabled=\$\$(uci -q get wificalling-gateway.main.enabled 2>/dev/null || echo 0)
+if [ "\$\$gateway_enabled" = 1 ]; then
+  i=0
+  while [ "\$\$i" -lt 10 ] && ! gateway_instance_ready; do
+    sleep 1
+    i=\$\$((i + 1))
+  done
+  gateway_instance_ready || { logger -t wificalling-location-gateway 'Gateway has no running proxy and monitor after package install'; exit 1; }
+fi
+/etc/init.d/wloc-service restart >/dev/null 2>&1 || { logger -t wificalling-location-gateway 'WLOC failed to start after package install'; exit 1; }
 rm -f /tmp/luci-indexcache.*
 /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 exit 0

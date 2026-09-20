@@ -92,16 +92,13 @@ if [ "$action" = stop ]; then
     exit 0
 fi
 
-# WLOC is scoped to the device selected in its own settings. The Gateway
-# first-device fallback preserves fresh-install behavior when the WLOC option
-# has not been saved yet; it must never expand scope to every Gateway device.
+# WLOC is scoped only to the device selected in its own settings. Never infer
+# this safety boundary from a WFC device policy: manual WLOC is independent,
+# and auto mode only reads the WFC node's exit IP.
 ips=$(uci -q get wloc-service.main.assigned_device 2>/dev/null || true)
-if [ -z "$ips" ]; then
-    ips=$(uci -q get wificalling-gateway.@device[0].source_ip 2>/dev/null || true)
-fi
 
 [ -n "$ips" ] || {
-    echo "wloc-redirect-sync: no devices in the gateway device policy" >&2
+    echo "wloc-redirect-sync: no WLOC target device configured; staying pass-through" >&2
     # Fail-open on an empty scope: deleting the last device must never leave a
     # stale static route table entry behind. The EXIT trap performs the
     # withdrawal on this nonzero exit.
@@ -216,4 +213,13 @@ done
 for mac in $macs; do
     nft "add rule inet $TABLE $CHAIN ether saddr $mac tcp dport 443 ip6 daddr @apple_hosts6 reject with tcp reset"
 done
+# IPv6 scope marker: consumed by wloc-service for truthful ipv6_ready status.
+# Present only while the per-device IPv6 reject rules are actually installed;
+# the stop path removes it together with the rest of the owned state.
+mkdir -p /var/run/wloc-service
+if [ -n "$macs" ]; then
+    : > /var/run/wloc-service/ipv6-scope-ready
+else
+    rm -f /var/run/wloc-service/ipv6-scope-ready
+fi
 echo "wloc-redirect-sync: IPv4 tproxy $ips -> :$PROXY_PORT (mark $FWMARK, table $ROUTE_TABLE)"

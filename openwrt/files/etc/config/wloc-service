@@ -1,7 +1,8 @@
 # WLOC service configuration
 #
 # The control daemon serves the frozen wloc.service/v1 API on a root-only
-# Unix socket. Options here are read once at daemon startup:
+# Unix socket. These options provide startup defaults; the active location
+# mode can be switched online with geo-set/geo-clear without restarting:
 #   enabled          module on/off (also runtime control.enable/disable)
 #   geo_source       auto (follow the bound node exit) | manual (fixed preset)
 #   manual_lat/lon   coordinates used when geo_source=manual
@@ -14,14 +15,15 @@
 # copies its coordinates into manual_lat/manual_lon and sets geo_source.
 
 config wloc-service 'main'
-	option enabled '1'
+	# Stay fail-closed until a WLOC target device is configured.
+	# The daemon still starts in pass-through mode so LuCI can configure it.
+	option enabled '0'
 	option geo_source 'auto'
 	option manual_lat '51.5074'
 	option manual_lon '-0.1278'
 	option node_ref 'default'
-	# assigned_device is chosen from LuCI (WLOC Settings > Follow device);
-	# when unset the daemon follows the first device policy of the
-	# wificalling-gateway config instead of any fixed example address.
+	# assigned_device is owned by WLOC and chosen from LuCI. It is only the
+	# interception scope; it is not a WFC route or node binding.
 	option probe_interval '300'
 	option geo_provider 'http'
 
